@@ -180,14 +180,15 @@ async function parsePreplan(file) {
   }
   // Stowage summary: every stack with units and weight (for the pre-departure stability report)
   const sumSheet = W.sheets.find(s => /STOWAGE\s*SUMMARY/i.test(s.name));
-  if (sumSheet) { try { result.summary = parseStowageSummary(await sheetRows(W, sumSheet)); } catch (e) { console.error(e); } }
+  if (!sumSheet) result.summaryError = 'no STOWAGE SUMMARY sheet in this file.';
+  else { try { result.summary = parseStowageSummary(await sheetRows(W, sumSheet)); if (!result.summary) result.summaryError = 'no stacks found in the STOWAGE SUMMARY sheet.'; } catch (e) { console.error(e); result.summaryError = 'STOWAGE SUMMARY could not be read (' + e.message + ').'; } }
   // Simulation plan pictures: left block "Loading", right block "Discharging", decks 12 → 1 from top
   const sSheet = W.sheets.find(s => /SIMULATION/i.test(s.name));
   if (sSheet) {
     const rows = await sheetRows(W, sSheet); let lc = 1, dc = 16;
     rows.forEach(r => (r || []).forEach((v, i) => { if (/^\s*loading\s*$/i.test(String(v || ''))) lc = i; if (/^\s*discharging\s*$/i.test(String(v || ''))) dc = i; }));
     const pics = await sheetPictures(W, sSheet), big = [], small = [];
-    for (const p of pics) { const f = W.zip.file(p.media); if (!f) continue; const blob = await f.async('blob'); const dim = await imgSize(blob); if (dim.w >= 800 && dim.w > dim.h * 3) big.push({ ...p, blob }); else if (dim.w < 300 && dim.h > dim.w * 1.5) small.push({ ...p, blob }); }
+    for (const p of pics) { const f = W.zip.file(p.media); if (!f) continue; const blob = await f.async('blob'); const dim = await imgSize(blob); if (dim.w >= 800 && dim.w > dim.h * 3) big.push({ ...p, blob }); else if (dim.w < 400 && dim.h < 600) small.push({ ...p, blob }); }
     const mid = (lc + dc) / 2, groups = { load: big.filter(p => p.col < mid), disch: big.filter(p => p.col >= mid) };
     // colour legends (port codes in the planner's colours) beside each block
     result.legend = {};
@@ -251,9 +252,12 @@ async function importPreplan(file) {
     try { await dbSet('plan-' + sh.id, PLAN); } catch (e) { toast('Plan pictures could not be stored: ' + e.message); }
     UI.planView = 'load';
   }
+  // the pre-departure report always belongs to the last imported booking: the old one is removed first
+  delete sh.predep; UI.pdfPre = null;
+  if (R.summaryError) setTimeout(() => toast('Pre-departure report not made: ' + R.summaryError, 7000), 5200);
   if (R.summary) {
     toast('Calculating the pre-departure stability report…', 6000);
-    try { sh.predep = await buildPredep(R.summary, R.pics ? { load: R.pics.load, disch: R.pics.disch, legend: R.legend || {} } : null, R.file); UI.pdfPre = null; } catch (e) { console.error(e); toast('Pre-departure report could not be made: ' + e.message, 5000); }
+    try { sh.predep = await buildPredep(R.summary, R.pics ? { load: R.pics.load, disch: R.pics.disch, legend: R.legend || {} } : null, R.file); } catch (e) { console.error(e); setTimeout(() => toast('Pre-departure report could not be made: ' + e.message, 7000), 5200); }
   }
   save(); rerender();
   toast(`Imported${R.booking ? ' ' + R.booking.length + ' booking lines' : ''}${R.pics ? ', plan pictures for ' + Object.keys(R.pics.load).length + ' decks' : ''}${sh.predep && R.summary ? ', pre-departure report for ' + sh.predep.deps.join(', ') : ''}.`, 5000);

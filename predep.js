@@ -11,8 +11,13 @@
 const HOLD_LIM = [48.88, -7.77, -51.03];          // hold lines in metres (aft → fwd)
 
 // ---- STOWAGE SUMMARY sheet ----
+const numK = v => (typeof v === 'number' ? v : num(String(v ?? '').replace(/[\s,]/g, '')));   // 1,534,556 → 1534556
 function parseStowageSummary(rows) {
   const txt = v => (v == null ? '' : String(v).trim());
+  // hold columns from the header "- 4 -  - 3 -  - 2 -  - 1 -" (column before the label holds POD)
+  let groups = null;
+  for (const r of rows) { if (!r) continue; const g = []; r.forEach((v, i) => { const m = /^-\s*([1-4])\s*-$/.exec(txt(v)); if (m) g.push([i - 1, +m[1]]); }); if (g.length >= 2) { groups = g; break; } }
+  if (!groups) groups = [[0, 4], [4, 3], [8, 2], [12, 1]];
   let ldg = [], dis = [], voyage = '';
   rows.forEach(r => (r || []).forEach((v, i) => {
     const t = txt(v);
@@ -25,9 +30,9 @@ function parseStowageSummary(rows) {
     if (!block.length) return;
     let deck = null;
     block.forEach(r => (r || []).forEach(v => { const m = /^\[\s*(\d{1,2})\s*\]$/.exec(txt(v)); if (m) deck = +m[1]; }));
-    if (deck) block.forEach(r => [0, 4, 8, 12].forEach((c, gi) => {
+    if (deck) block.forEach(r => groups.forEach(([c, h]) => {
       const m = /^([A-Z0-9-]+)\s*<([^>]*)>$/.exec(txt(r[c])), p = /^\/\s*([A-Z0-9-]+)$/.exec(txt(r[c + 1]));
-      if (m && p && num(r[c + 3]) > 0) stacks.push({ d: deck, h: 4 - gi, pod: m[1], fpod: m[2], pol: p[1], units: num(r[c + 2]), kg: num(r[c + 3]) });
+      if (m && p && numK(r[c + 3]) > 0) stacks.push({ d: deck, h, pod: m[1], fpod: m[2], pol: p[1], units: numK(r[c + 2]), kg: numK(r[c + 3]) });
     }));
     block = [];
   };
@@ -86,25 +91,41 @@ async function stackCentres(PL, colL, colD) {
   }
   return acc;
 }
+async function holdSpaceCentres() {
+  const out = {};
+  for (const d of DECKS) {
+    const M = STABMAP[d]; if (!M) continue;
+    let im; try { im = await imgData(d === 5 ? 'deck5-mask.png' : `deck${d}-mask.png`); } catch (e) { continue; }
+    const { width: W, height: H, data: p } = im, sx = d === 5 ? D5W / W : 1, sy = d === 5 ? D5H / H : 1;
+    for (let y = 0; y < H; y += 2) { const ym = lin((y + 0.5) * sy, M.y); for (let x = 0; x < W; x += 2) { if (p[(y * W + x) * 4] < 128) continue; const xm = lin((x + 0.5) * sx, M.x), h = holdOfM(d, xm), a = (out[d + '|' + h] ||= { n: 0, x: 0, y: 0 }); a.n++; a.x += xm; a.y += ym; } }
+  }
+  return out;
+}
+// K-Line SPS legend colours in port order (used if the legend picture is missing)
+const SPS_COLOURS = [[0, 195, 0], [255, 0, 0], [0, 203, 206], [255, 0, 255], [0, 0, 255], [132, 130, 0], [132, 0, 0], [255, 130, 0], [0, 130, 0], [0, 130, 255]];
+const fillCols = (c, n) => Array.from({ length: n }, (_, i) => c[i] || SPS_COLOURS[i % SPS_COLOURS.length]);
 async function buildPredep(S0, PL, file) {
   const rot = mergeRotation(S0.ldg, S0.dis);
   let acc = {}, colL = [], colD = [];
   try {
-    if (PL && PL.legend && PL.legend.load && PL.legend.disch) {
-      colL = await legendColours(PL.legend.load); colD = await legendColours(PL.legend.disch);
-      acc = await stackCentres(PL, colL.slice(0, S0.ldg.length), colD.slice(0, S0.dis.length));
+    if (PL && PL.load && PL.disch) {
+      colL = PL.legend && PL.legend.load ? await legendColours(PL.legend.load).catch(() => []) : [];
+      colD = PL.legend && PL.legend.disch ? await legendColours(PL.legend.disch).catch(() => []) : [];
+      acc = await stackCentres(PL, fillCols(colL, S0.ldg.length), fillCols(colD, S0.dis.length));
     }
   } catch (e) { console.error(e); acc = {}; }
+  const space = await holdSpaceCentres().catch(() => ({}));
   const stacks = S0.stacks.map(s => {
     const li = S0.ldg.indexOf(s.pol), di = S0.dis.indexOf(s.pod), std = STAB_FULL[s.d] && STAB_FULL[s.d][s.h];
     const a = acc[`${s.d}|${s.h}|${li}|${di}`], b = acc[`${s.d}|${s.h}|*|${di}`];
-    let lcg = std ? std[0] : 0, tcg = std ? std[1] : 0, src = 'standard hold centre';
+    const sp = space[s.d + '|' + s.h];
+    let lcg = sp ? sp.x / sp.n : std ? std[0] : 0, tcg = sp ? sp.y / sp.n : std ? std[1] : 0, src = sp ? 'centre of hold cargo space' : 'standard hold centre';
     if (a && a.n >= 20) { lcg = a.x / a.n; tcg = a.y / a.n; src = 'plan'; }
     else if (b && b.n >= 20) { lcg = b.x / b.n; tcg = b.y / b.n; src = 'plan (POD area)'; }
     return { ...s, t: s.kg / 1000, lcg, tcg, kgm: deckKG(s.d), src };
   });
   const deps = rot.filter(p => S0.stacks.some(s => s.pol === p));
-  return { file, date: new Date().toISOString(), voyage: S0.voyage, ldg: S0.ldg, dis: S0.dis, rot, deps, stacks };
+  return { file, date: new Date().toISOString(), imported: new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }), voyage: S0.voyage, ldg: S0.ldg, dis: S0.dis, rot, deps, stacks };
 }
 
 // ---- results ----
@@ -130,9 +151,9 @@ const f2 = v => (Math.round(v * 100) / 100).toFixed(2), f1 = v => (Math.round(v 
 function predepHtml() {
   const P = ship().predep;
   if (!P) return `<h2 class="sh">Pre-Departure Stability Report</h2><div class="card"><p class="muted">Import the pre-loading booking file in the Booking tab. The report is made from its STOWAGE SUMMARY and SIMULATION PLAN, for departure from every loading port.</p></div>`;
-  const plan = P.stacks.filter(s => s.src !== 'standard hold centre').length;
+  const plan = P.stacks.filter(s => s.src.startsWith('plan')).length;
   return `<h2 class="sh">Pre-Departure Stability Report</h2>
-  <div class="card"><p class="muted">From booking file ${esc(P.file)}${P.voyage ? `, voyage ${esc(P.voyage)}` : ''}. Preliminary: booked weights, cargo only. Separate from the actual stability report. ${plan === P.stacks.length ? `All ${plan} stacks placed from the simulation plan.` : `${plan} of ${P.stacks.length} stacks placed from the simulation plan, the rest at the standard hold centre.`}</p>
+  <div class="card"><p class="muted">From booking file <b>${esc(P.file)}</b>${P.voyage ? `, voyage ${esc(P.voyage)}` : ''}${P.imported ? `, imported ${esc(P.imported)}` : ''}. Preliminary: booked weights, cargo only. Separate from the actual stability report. ${plan === P.stacks.length ? `All ${plan} stacks placed from the simulation plan.` : `${plan} of ${P.stacks.length} stacks placed from the simulation plan, the rest at the centre of the hold's cargo space.`}</p>
     <button class="btn primary" data-pre="pdf">Export to PDF</button>
     ${UI.pdfPre ? `<div class="pdfready"><p><b>${esc(UI.pdfPre.name)}</b> is ready.</p><button class="btn primary" data-act="sharePdf" data-v="pdfPre">Email PDF</button><button class="btn" data-act="savePdf" data-v="pdfPre">Save to Files</button></div>` : ''}
   </div>
