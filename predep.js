@@ -31,8 +31,9 @@ function parseStowageSummary(rows) {
     let deck = null;
     block.forEach(r => (r || []).forEach(v => { const m = /^\[\s*(\d{1,2})\s*\]$/.exec(txt(v)); if (m) deck = +m[1]; }));
     if (deck) block.forEach(r => groups.forEach(([c, h]) => {
-      const m = /^([A-Z0-9-]+)\s*<([^>]*)>$/.exec(txt(r[c])), p = /^\/\s*([A-Z0-9-]+)$/.exec(txt(r[c + 1]));
-      if (m && p && numK(r[c + 3]) > 0) stacks.push({ d: deck, h, pod: m[1], fpod: m[2], pol: p[1], units: numK(r[c + 2]), kg: numK(r[c + 3]) });
+      // POD with or without final destination: "DAR<DAR>", "ZHZ", "P#PIRA"
+      const m = /^([A-Z0-9#\-]+)\s*(?:<([^>]*)>)?$/.exec(txt(r[c])), p = /^\/\s*([A-Z0-9#\-]+)$/.exec(txt(r[c + 1]));
+      if (m && p && !/TOTAL/.test(txt(r[c])) && numK(r[c + 3]) > 0) stacks.push({ d: deck, h, pod: m[1], fpod: m[2] || m[1], pol: p[1], units: numK(r[c + 2]), kg: numK(r[c + 3]) });
     }));
     block = [];
   };
